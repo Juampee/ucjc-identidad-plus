@@ -34,6 +34,13 @@ Sin sesión: `{ "autenticado": false, "usuario": null, "momento": "…" }`. Se e
 
 El módulo exporta `{ nombre: 'identidad', version: '0.3.1' }`.
 
+### v0.4.0: diseño nuevo con los tokens del campus
+
+- Cumple `presentacion-campus@1`: todo color, fuente, radio y espacio sale de `--ucjc-*` con valor de reserva (0 colores a mano, sin `!important`, sin fuente propia). Hay un test que lo comprueba.
+- Panel de marca a la izquierda y tarjeta a la derecha; se apila solo en huecos estrechos (container queries).
+- Inicio rápido destacado, icono de Google en un color, avatares generados con los colores del campus.
+- Emite con `ucjcCampus.emitir` si el shell lo ofrece y avisa si falta.
+
 ### Inicio rápido para pruebas
 
 Desde la v0.3.1 la pantalla de acceso muestra un botón **Inicio rápido** que entra directamente en una cuenta solo para pruebas

@@ -8,8 +8,9 @@ const EVENTO = 'ucjc:identidad:sesion-cambiada@1';
 const esc = (t) =>
   String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Icono de Google en un solo color (currentColor): el contrato de presentación no permite colores a mano.
 const ICONO_GOOGLE =
-  '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z"/><path fill="#FBBC05" d="M10.5 28.7a14.5 14.5 0 0 1 0-9.4l-7.9-6.1a24 24 0 0 0 0 21.6l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z"/></svg>';
+  '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" fill="currentColor"><path d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z" opacity=".75"/><path d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z"/><path d="M10.5 28.7a14.5 14.5 0 0 1 0-9.4l-7.9-6.1a24 24 0 0 0 0 21.6l7.9-6.1z" opacity=".55"/><path d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z" opacity=".9"/></svg>';
 
 const ICONO_CAMARA =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
@@ -41,6 +42,7 @@ export class UcjcIdentidad extends HTMLElement {
   }
 
   connectedCallback() {
+    if (window.ucjcCampus?.version !== '1') console.warn('[identidad] sin campus: se usan los valores de reserva');
     window.addEventListener('storage', this._alStorage);
     this.usuario = store.sesionActual();
     this.vista = this.usuario ? 'perfil' : 'login';
@@ -76,7 +78,8 @@ export class UcjcIdentidad extends HTMLElement {
     const detail = u
       ? { autenticado: true, usuario: { id: u.id, email: u.email, nombre: u.nombre }, momento: new Date().toISOString() }
       : { autenticado: false, usuario: null, momento: new Date().toISOString() };
-    window.dispatchEvent(new CustomEvent(EVENTO, { detail }));
+    if (window.ucjcCampus?.version === '1') window.ucjcCampus.emitir(EVENTO, detail);
+    else window.dispatchEvent(new CustomEvent(EVENTO, { detail }));
   }
 
   _alStorage(e) {
@@ -114,10 +117,21 @@ export class UcjcIdentidad extends HTMLElement {
       sub = 'Inicia sesión para continuar';
       cuerpo = this._tplAcceso('login');
     }
+    const reducido = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? ' reducido' : '';
+    const lado = this.vista === 'perfil' && this.usuario
+      ? `<aside class="lado"><span class="sello"><i>U</i>Tienda UCJC · Identidad</span>
+          <h1${this.usuario.nombre.split(' ')[0].length > 14 ? ' class="largo"' : ''}>Hola, <em>${esc(this.usuario.nombre.split(' ')[0])}</em>.</h1>
+          <p>Tu sesión está abierta en toda la tienda: catálogo, carrito y tus pedidos ya saben quién eres.</p>
+          <ul class="ventajas"><li><i>✓</i>Foto y nombre en tu perfil</li><li><i>✓</i>Historial de accesos de esta cuenta</li><li><i>✓</i>Cierra sesión o borra tu cuenta cuando quieras</li></ul></aside>`
+      : `<aside class="lado"><span class="sello"><i>U</i>Tienda UCJC · Identidad</span>
+          <h1>Tu cuenta <em>del campus</em>.</h1>
+          <p>Una sola sesión para toda la tienda: el catálogo, el carrito y «Mis pedidos» se enteran al momento.</p>
+          <ul class="ventajas"><li><i>✓</i>Entra con tu correo o con Google</li><li><i>✓</i>Sesión recordada 7 días en este dispositivo</li><li><i>✓</i>Perfil con foto e historial de accesos</li><li><i>✓</i>Cuenta de pruebas en un clic para el aula</li></ul></aside>`;
     sr.innerHTML = `<style>${CSS}</style>
-      <div class="marco"><div class="tarjeta" role="region" aria-label="Identidad">
-        <div class="cabecera"><div class="marca">Tienda UCJC · Identidad</div><h2>${titulo}</h2><p>${sub}</p></div>
-        <div class="cuerpo">${cuerpo}</div></div></div>`;
+      <div class="marco${reducido}"><div class="rejilla">${lado}
+        <div class="tarjeta" role="region" aria-label="Identidad">
+        <div class="cabecera"><h2>${titulo}</h2><p>${sub}</p></div>
+        <div class="cuerpo">${cuerpo}</div></div></div></div>`;
     this._enlazar();
   }
 
@@ -133,9 +147,10 @@ export class UcjcIdentidad extends HTMLElement {
       ? `<div class="google" style="display:flex;justify-content:center;min-height:44px"><div id="gbtn"></div></div>${marcaGoogle ? `<p class="ayuda" style="text-align:center">${marcaGoogle} Usaste Google la última vez</p>` : ''}`
       : `<button type="button" class="boton secundario google" data-a="google">${ICONO_GOOGLE}<span>${esRegistro ? 'Registrarse' : 'Continuar'} con Google</span>${marcaGoogle}</button>`;
     const rapido = this.inicioRapido && !esRegistro
-      ? `<div class="demo"><b>Inicio rápido (solo pruebas)</b>
-          <button type="button" class="boton primario" data-a="rapido" style="margin-top:.5rem">Inicio rápido · ${esc(CUENTA_PRUEBAS.nombre)}</button>
-          <p class="ayuda">Entra directamente con una cuenta de prueba (<code>${esc(CUENTA_PRUEBAS.email)}</code>). Se crea sola en este navegador.</p></div>`
+      ? `<div class="rapido"><span class="icono" aria-hidden="true">⚡</span><b>Probar sin registrarte</b>
+          <small>Entra al momento con la cuenta de pruebas; se crea sola en este navegador.</small>
+          <button type="button" class="boton" data-a="rapido">Inicio rápido con la cuenta de pruebas</button>
+          <span class="cuenta"><strong>${esc(CUENTA_PRUEBAS.nombre)}</strong> · ${esc(CUENTA_PRUEBAS.email)}</span></div>`
       : '';
     return `
       ${bienvenida}
@@ -146,7 +161,7 @@ export class UcjcIdentidad extends HTMLElement {
       </div>
       ${botonGoogle}
       ${this.demoGoogle ? this._tplDemoGoogle() : ''}
-      ${!this.clientId ? '<div class="demo"><b>Modo demo.</b> Sin <code>google-client-id</code> el botón de Google simula el inicio de sesión: no contacta con Google.</div>' : ''}
+      ${!this.clientId ? '<p class="nota">Modo demo: sin <code>google-client-id</code>, Google se simula y no se contacta con Google.</p>' : ''}
       <div class="separador">o con tu correo ${marcaClave}</div>
       <form data-form="${modo}" novalidate>
         ${esRegistro ? '<label for="nombre">Nombre</label><input id="nombre" name="nombre" type="text" autocomplete="name" required>' : ''}
@@ -169,7 +184,7 @@ export class UcjcIdentidad extends HTMLElement {
       <b>Simulación de Google (demo)</b>
       <label for="gnombre">Nombre</label><input id="gnombre" name="nombre" type="text" value="Alumno Demo">
       <label for="gemail">Correo de Google</label><input id="gemail" name="email" type="email" value="alumno.demo@gmail.com">
-      <div class="dos"><button type="button" class="boton secundario" data-a="cancelar-demo">Cancelar</button><button type="submit" class="boton primario" style="margin-top:0">Continuar</button></div>
+      <div class="dos"><button type="button" class="boton secundario" data-a="cancelar-demo">Cancelar</button><button type="submit" class="boton primario">Continuar</button></div>
       <div class="mensaje error" data-msg></div></form>`;
   }
 

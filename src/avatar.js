@@ -13,19 +13,31 @@ export function iniciales(nombre = '', email = '') {
   return String(email).slice(0, 2).toUpperCase() || '?';
 }
 
-/** Avatar SVG (data URL) con degradado estable según el correo. */
+/** Lee un token del campus ya resuelto en la página (el SVG de la imagen no entiende var()). */
+function token(nombre, reserva) {
+  try {
+    return getComputedStyle(document.documentElement).getPropertyValue(nombre).trim() || reserva;
+  } catch {
+    return reserva;
+  }
+}
+
+/** Avatar SVG (data URL) con los colores del campus; el ángulo del degradado depende del correo. */
 export function avatarGenerado(nombre, email) {
   const h = hash(String(email || nombre));
-  const a = h % 360;
-  const b = (a + 48) % 360;
+  const ang = h % 360;
+  const c1 = token('--ucjc-brand', '#0b3d4a');
+  const c2 = token('--ucjc-brand-bright', '#146b7a');
+  const tx = token('--ucjc-panel', '#fbfcfb');
+  const fuente = token('--ucjc-font-display', 'Georgia, serif').replace(/"/g, "'");
   const txt = iniciales(nombre, email);
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">` +
-    `<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">` +
-    `<stop offset="0" stop-color="hsl(${a} 70% 52%)"/><stop offset="1" stop-color="hsl(${b} 75% 42%)"/>` +
+    `<defs><linearGradient id="g" gradientTransform="rotate(${ang} .5 .5)">` +
+    `<stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/>` +
     `</linearGradient></defs><rect width="120" height="120" fill="url(#g)"/>` +
-    `<text x="60" y="60" dy=".35em" text-anchor="middle" font-family="system-ui,Segoe UI,Arial,sans-serif" ` +
-    `font-size="46" font-weight="600" fill="#fff">${txt.replace(/[<&>]/g, '')}</text></svg>`;
+    `<text x="60" y="60" dy=".35em" text-anchor="middle" font-family="${fuente}" ` +
+    `font-size="46" font-weight="700" fill="${tx}">${txt.replace(/[<&>]/g, '')}</text></svg>`;
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 

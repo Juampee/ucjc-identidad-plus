@@ -8,7 +8,7 @@ describe('<ucjc-identidad>', () => {
   beforeEach(() => { store._borrarTodo(); document.body.innerHTML = ''; });
 
   it('exporta nombre y versión y registra el custom element', () => {
-    expect(meta).toEqual({ nombre: 'identidad', version: '0.3.1' });
+    expect(meta).toEqual({ nombre: 'identidad', version: '0.4.0' });
     expect(customElements.get('ucjc-identidad')).toBeTruthy();
   });
 
@@ -56,5 +56,17 @@ describe('<ucjc-identidad>', () => {
     const d = eventos.find((x) => x.autenticado);
     expect(d.usuario.nombre).toBe('IDENTIDADBMEJORQUEIDENTIDADA');
     expect(Object.keys(d.usuario).sort()).toEqual(['email', 'id', 'nombre']);
+  });
+});
+
+describe('presentacion-campus@1', () => {
+  it('sin colores a mano fuera de un valor de reserva, sin forzar y sin fuente propia', async () => {
+    const { readFileSync } = await import('node:fs');
+    ['src/styles.js', 'src/element.js', 'src/avatar.js', 'src/store.js', 'src/google.js'].forEach((f) => {
+      const txt = readFileSync(f, 'utf8');
+      txt.split('\n').forEach((l) => (l.match(/#[0-9a-fA-F]{3,8}\b/g) || []).forEach(() => expect(`${f}: ${l}`).toMatch(/--ucjc-[a-z-]+['"]?,\s*['"]?#/)));
+      expect(txt).not.toMatch(/rgba?\(|hsl\(|system-ui/);
+      expect(txt.includes('!' + 'important')).toBe(false);
+    });
   });
 });
