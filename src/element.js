@@ -2,8 +2,37 @@ import { CSS } from './styles.js';
 import { store, fortaleza, emailValido, CUENTA_PRUEBAS } from './store.js';
 import { fotoUsuario, avatarGenerado, procesarFoto } from './avatar.js';
 import { cargarGoogle, perfilDesdeCredencial } from './google.js';
+import { textos, IDIOMAS } from './i18n.js';
 
 const EVENTO = 'ucjc:identidad:sesion-cambiada@1';
+
+/** Eventos de los contratos v0.2.16 (firmados el 09/12). */
+export const EVT = {
+  sesion: EVENTO,
+  preferencias: 'ucjc:identidad:preferencias-cambiadas@1', // lo manda Identidad
+  seleccion: 'ucjc:descubrimiento:seleccion-cambiada@1',
+  checkout: 'ucjc:compra:checkout-iniciado@1',
+  lista: 'ucjc:datos:lista-pedidos-cambiada@1',
+  carrito: 'ucjc:compra:carrito-cambiado@1',
+};
+
+const K_PREF = 'ucjc-identidad:preferencias';
+const K_VISTO = 'ucjc-identidad:ultimo-visto';
+const leer = (k) => { try { return JSON.parse(globalThis.localStorage?.getItem(k) || 'null'); } catch { return null; } };
+const escribir = (k, v) => { try { globalThis.localStorage?.setItem(k, JSON.stringify(v)); } catch { /* sin almacenamiento */ } };
+
+/** Preferencias guardadas (o las de por defecto): { idioma, densidad }. */
+export function preferenciasGuardadas() {
+  const p = leer(K_PREF) || {};
+  return {
+    idioma: IDIOMAS.some((i) => i.codigo === p.idioma) ? p.idioma : 'es',
+    densidad: p.densidad === 'compacta' ? 'compacta' : 'comoda',
+  };
+}
+
+const dinero = (n, moneda, idioma) => {
+  try { return Number(n || 0).toLocaleString(idioma || 'es', { style: 'currency', currency: moneda || 'EUR' }); } catch { return `${n} ${moneda || ''}`; }
+};
 
 const esc = (t) =>
   String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -15,15 +44,17 @@ const ICONO_GOOGLE =
 const ICONO_CAMARA =
   '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>';
 
-function fechaCorta(iso) {
+const ICONO_CARRITO =
+  '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h2l2.4 11.2a1 1 0 0 0 1 .8h8.7a1 1 0 0 0 1-.8L20 8H6"/><circle cx="9" cy="20" r="1.2"/><circle cx="17" cy="20" r="1.2"/></svg>';
+
+function fechaCorta(iso, idioma = 'es-ES') {
   try {
-    return new Date(iso).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' });
+    return new Date(iso).toLocaleString(idioma, { dateStyle: 'medium', timeStyle: 'short' });
   } catch {
     return iso;
   }
 }
 
-const NOMBRE_METODO = { password: 'Correo y contraseña', google: 'Google' };
 
 export class UcjcIdentidad extends HTMLElement {
   constructor() {
@@ -34,8 +65,14 @@ export class UcjcIdentidad extends HTMLElement {
     this.confirmarBorrado = false;
     this.demoGoogle = false;
     this.usuario = null;
+    this.prefs = preferenciasGuardadas();
+    this._carrito = null;   // carrito-cambiado@1
+    this._checkout = null;  // checkout-iniciado@1
+    this._lista = null;     // lista-pedidos-cambiada@1
     this._alStorage = this._alStorage.bind(this);
   }
+
+  get t() { return textos(this.prefs.idioma); }
 
   static get observedAttributes() {
     return ['google-client-id', 'sin-inicio-rapido'];
@@ -44,17 +81,47 @@ export class UcjcIdentidad extends HTMLElement {
   connectedCallback() {
     if (window.ucjcCampus?.version !== '1') console.warn('[identidad] sin campus: se usan los valores de reserva');
     window.addEventListener('storage', this._alStorage);
+    const escuchar = (n, f) => {
+      if (window.ucjcCampus?.version === '1') return window.ucjcCampus.escuchar(n, f);
+      window.addEventListener(n, f);
+      return () => window.removeEventListener(n, f);
+    };
+    this._bajas = [
+      escuchar(EVT.seleccion, (e) => this._recibirSeleccion(e.detail)),
+      escuchar(EVT.checkout, (e) => this._recibirCheckout(e.detail)),
+      escuchar(EVT.lista, (e) => this._recibirLista(e.detail)),
+      escuchar(EVT.carrito, (e) => this._recibirCarrito(e.detail)),
+    ];
     this.usuario = store.sesionActual();
     this.vista = this.usuario ? 'perfil' : 'login';
+    this._aplicarPreferencias();
     this.render();
-    this._emitir();
-    // Quien se suscribe un poco más tarde (p. ej. el shell) recibe también el estado actual.
-    this._reemision = setTimeout(() => this._emitir(), 500);
+    this._anunciar();
+    // Quien se suscribe un poco más tarde (el shell, o las piezas que cargan después) recibe también el estado actual.
+    this._reemision = setTimeout(() => this._anunciar(), 500);
+    ['ucjc-descubrimiento', 'ucjc-compra', 'ucjc-pedidos'].forEach((tag) => {
+      if (!customElements.get(tag)) customElements.whenDefined(tag).then(() => this._anunciarPronto());
+    });
+  }
+
+  /** Agrupa los reenvíos de las piezas que llegan casi a la vez en un solo anuncio. */
+  _anunciarPronto() {
+    clearTimeout(this._pronto);
+    this._pronto = setTimeout(() => this.isConnected && this._anunciar(), 60);
   }
 
   disconnectedCallback() {
     window.removeEventListener('storage', this._alStorage);
     clearTimeout(this._reemision);
+    clearTimeout(this._pronto);
+    (this._bajas || []).forEach((baja) => baja());
+    this._bajas = [];
+  }
+
+  /** Sesión y preferencias: lo que Identidad anuncia al cargar. */
+  _anunciar() {
+    this._emitir();
+    this._emitirPreferencias();
   }
 
   attributeChangedCallback() {
@@ -82,7 +149,75 @@ export class UcjcIdentidad extends HTMLElement {
     else window.dispatchEvent(new CustomEvent(EVENTO, { detail }));
   }
 
+  /** Identidad → todos: preferencias-cambiadas@1 { idioma, densidad, momento }. */
+  _emitirPreferencias() {
+    const detail = { idioma: this.prefs.idioma, densidad: this.prefs.densidad, momento: new Date().toISOString() };
+    if (window.ucjcCampus?.version === '1') window.ucjcCampus.emitir(EVT.preferencias, detail);
+    else window.dispatchEvent(new CustomEvent(EVT.preferencias, { detail }));
+  }
+
+  _aplicarPreferencias() {
+    this.setAttribute('lang', this.prefs.idioma);
+    this.toggleAttribute('data-compacta', this.prefs.densidad === 'compacta');
+  }
+
+  /** Cambia el idioma o la densidad: se guarda, se aplica aquí y se anuncia a toda la tienda. */
+  cambiarPreferencias(cambio = {}) {
+    const nuevo = { ...this.prefs, ...cambio };
+    if (!IDIOMAS.some((i) => i.codigo === nuevo.idioma)) nuevo.idioma = 'es';
+    nuevo.densidad = nuevo.densidad === 'compacta' ? 'compacta' : 'comoda';
+    this.prefs = nuevo;
+    escribir(K_PREF, nuevo);
+    this._aplicarPreferencias();
+    this.render();
+    this._emitirPreferencias();
+    if (this.vista === 'perfil' && this.pestana === 'preferencias') this._mensaje(this.t.prefGuardadas, 'ok');
+  }
+
+  /* ----------------------- Lo que escucha (contratos nuevos) ----------------------- */
+
+  /** seleccion-cambiada@1: se guarda como «último visto» en el perfil (cerrar la ficha no lo borra). */
+  _recibirSeleccion(d = {}) {
+    if (!d.productoId) return;
+    escribir(K_VISTO, { productoId: String(d.productoId), nombre: String(d.nombre ?? d.productoId), precio: typeof d.precio === 'number' ? d.precio : null, momento: d.momento || new Date().toISOString() });
+    this.render();
+  }
+
+  /** checkout-iniciado@1: sin sesión, abre el inicio de sesión en ese momento. */
+  _recibirCheckout(d = {}) {
+    const n = Number(d.totalLineas) || 0;
+    if (n < 1) return;
+    this._checkout = { totalLineas: n, totalImporte: Number(d.totalImporte) || 0, moneda: String(d.moneda || 'EUR') };
+    if (!this.usuario) {
+      this.vista = 'login';
+      this.demoGoogle = false;
+      this.render();
+      this.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      this.$('#email')?.focus({ preventScroll: true });
+    } else {
+      this.render();
+    }
+  }
+
+  /** lista-pedidos-cambiada@1: «3 pedidos» junto al nombre del usuario. */
+  _recibirLista(d = {}) {
+    this._lista = d.usuarioId ? { usuarioId: String(d.usuarioId), totalPedidos: Number(d.totalPedidos) || 0, ultimoPedidoId: d.ultimoPedidoId || null } : null;
+    if (this._lista) this._checkout = null; // el pedido ya llegó a «Mis pedidos»
+    this.render();
+  }
+
+  /** carrito-cambiado@1: sin sesión y con productos, avisa de que hay que iniciar sesión para comprar. */
+  _recibirCarrito(d = {}) {
+    const n = Number(d.totalLineas) || 0;
+    this._carrito = n > 0 ? { totalLineas: n } : null;
+    if (!n) this._checkout = null;
+    this.render();
+  }
+
+  get ultimoVisto() { return leer(K_VISTO); }
+
   _alStorage(e) {
+    if (e.key === K_PREF) { this.prefs = preferenciasGuardadas(); this._aplicarPreferencias(); this.render(); this._emitirPreferencias(); return; }
     if (e.key && !e.key.startsWith('ucjc-identidad:')) return;
     const antes = this.usuario ? this.usuario.id : null;
     this.usuario = store.sesionActual();
@@ -101,150 +236,209 @@ export class UcjcIdentidad extends HTMLElement {
 
   render() {
     const sr = this.shadowRoot;
+    const t = this.t;
     let cuerpo;
     let titulo;
     let sub;
     if (this.vista === 'perfil' && this.usuario) {
-      titulo = 'Mi identidad';
-      sub = 'Tu cuenta de Tienda UCJC';
+      titulo = t.tPerfil;
+      sub = t.sPerfil;
       cuerpo = this._tplPerfil();
     } else if (this.vista === 'registro') {
-      titulo = 'Crea tu cuenta';
-      sub = 'Tarda menos de un minuto';
+      titulo = t.tRegistro;
+      sub = t.sRegistro;
       cuerpo = this._tplAcceso('registro');
     } else {
-      titulo = 'Te damos la bienvenida';
-      sub = 'Inicia sesión para continuar';
+      titulo = t.tLogin;
+      sub = t.sLogin;
       cuerpo = this._tplAcceso('login');
     }
     const reducido = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? ' reducido' : '';
+    const li = (xs) => xs.map((x) => `<li><i>✓</i>${esc(x)}</li>`).join('');
     const lado = this.vista === 'perfil' && this.usuario
-      ? `<aside class="lado"><span class="sello"><i>U</i>Tienda UCJC · Identidad</span>
-          <h1${this.usuario.nombre.split(' ')[0].length > 14 ? ' class="largo"' : ''}>Hola, <em>${esc(this.usuario.nombre.split(' ')[0])}</em>.</h1>
-          <p>Tu sesión está abierta en toda la tienda: catálogo, carrito y tus pedidos ya saben quién eres.</p>
-          <ul class="ventajas"><li><i>✓</i>Foto y nombre en tu perfil</li><li><i>✓</i>Historial de accesos de esta cuenta</li><li><i>✓</i>Cierra sesión o borra tu cuenta cuando quieras</li></ul></aside>`
-      : `<aside class="lado"><span class="sello"><i>U</i>Tienda UCJC · Identidad</span>
-          <h1>Tu cuenta <em>del campus</em>.</h1>
-          <p>Una sola sesión para toda la tienda: el catálogo, el carrito y «Mis pedidos» se enteran al momento.</p>
-          <ul class="ventajas"><li><i>✓</i>Entra con tu correo o con Google</li><li><i>✓</i>Sesión recordada 7 días en este dispositivo</li><li><i>✓</i>Perfil con foto e historial de accesos</li><li><i>✓</i>Cuenta de pruebas en un clic para el aula</li></ul></aside>`;
+      ? `<aside class="lado"><span class="sello"><i>U</i>${esc(t.sello)}</span>
+          <h1${this.usuario.nombre.split(' ')[0].length > 14 ? ' class="largo"' : ''}>${esc(t.hola)}, <em>${esc(this.usuario.nombre.split(' ')[0])}</em>.</h1>
+          <p>${esc(t.ladoPerfil)}</p>
+          <ul class="ventajas">${li(t.ventajasPerfil)}</ul></aside>`
+      : `<aside class="lado"><span class="sello"><i>U</i>${esc(t.sello)}</span>
+          <h1>${esc(t.tuCuenta)} <em>${esc(t.delCampus)}</em>.</h1>
+          <p>${esc(t.ladoLogin)}</p>
+          <ul class="ventajas">${li(t.ventajasLogin)}</ul>${this._tplVisto(true)}</aside>`;
     sr.innerHTML = `<style>${CSS}</style>
       <div class="marco${reducido}"><div class="rejilla">${lado}
-        <div class="tarjeta" role="region" aria-label="Identidad">
-        <div class="cabecera"><h2>${titulo}</h2><p>${sub}</p></div>
-        <div class="cuerpo">${cuerpo}</div></div></div></div>`;
+        <div class="tarjeta" role="region" aria-label="${esc(t.region)}">
+        <div class="cabecera"><div class="cab-fila"><div><h2>${esc(titulo)}</h2><p>${esc(sub)}</p></div>${this._tplAjustesRapidos()}</div></div>
+        <div class="cuerpo">${this._tplAvisos()}${cuerpo}</div></div></div></div>`;
     this._enlazar();
   }
 
+  /** Idioma y densidad a mano en la cabecera (también sin sesión). */
+  _tplAjustesRapidos() {
+    const t = this.t;
+    return `<div class="ajustes" role="group" aria-label="${esc(t.idioma)} · ${esc(t.densidad)}">
+      <div class="seg" role="group" aria-label="${esc(t.idioma)}">${IDIOMAS.map((i) => `<button type="button" data-idioma="${i.codigo}" aria-pressed="${this.prefs.idioma === i.codigo}" title="${esc(i.nombre)}">${i.codigo.toUpperCase()}</button>`).join('')}</div>
+      <div class="seg" role="group" aria-label="${esc(t.densidad)}"><button type="button" data-densidad="comoda" aria-pressed="${this.prefs.densidad === 'comoda'}" title="${esc(t.comoda)}" aria-label="${esc(t.comoda)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><button type="button" data-densidad="compacta" aria-pressed="${this.prefs.densidad === 'compacta'}" title="${esc(t.compacta)}" aria-label="${esc(t.compacta)}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16M4 9h16M4 13h16M4 17h16M4 21h16"/></svg></button></div>
+    </div>`;
+  }
+
+  /** Avisos de carrito-cambiado@1 y checkout-iniciado@1. */
+  _tplAvisos() {
+    const t = this.t;
+    const idioma = this.prefs.idioma;
+    if (this._checkout) {
+      const imp = dinero(this._checkout.totalImporte, this._checkout.moneda, idioma);
+      return this.usuario
+        ? `<div class="aviso-ucjc pago" role="status" data-aviso="checkout"><span class="pulso" aria-hidden="true"></span>${esc(t.pagoConSesion(imp))}</div>`
+        : `<div class="aviso-ucjc pago fuerte" role="alert" data-aviso="checkout"><span class="pulso" aria-hidden="true"></span>${esc(t.pagoSinSesion(this._checkout.totalLineas, imp))}</div>`;
+    }
+    if (this._carrito) {
+      return this.usuario
+        ? `<div class="aviso-ucjc" role="status" data-aviso="carrito">${ICONO_CARRITO}${esc(t.carritoConSesion(this._carrito.totalLineas))}</div>`
+        : `<div class="aviso-ucjc fuerte" role="status" data-aviso="carrito">${ICONO_CARRITO}${esc(t.carritoSinSesion(this._carrito.totalLineas))}</div>`;
+    }
+    return '';
+  }
+
+  /** «Último visto» (seleccion-cambiada@1). */
+  _tplVisto(enLado = false) {
+    const v = this.ultimoVisto;
+    const t = this.t;
+    if (!v) return enLado ? '' : `<p class="ayuda">${esc(t.nadaVisto)}</p>`;
+    const precio = typeof v.precio === 'number' ? dinero(v.precio, 'EUR', this.prefs.idioma) : '';
+    return `<div class="visto${enLado ? ' en-lado' : ''}" data-visto><span class="visto-eti">${esc(t.ultimoVisto)}</span><b>${esc(v.nombre)}</b>${precio ? `<span>${esc(precio)}</span>` : ''}</div>`;
+  }
+
   _tplAcceso(modo) {
+    const t = this.t;
     const ult = store.ultimo();
     const esRegistro = modo === 'registro';
-    const marcaGoogle = ult && ult.metodo === 'google' ? '<span class="chip">Último usado</span>' : '';
-    const marcaClave = ult && ult.metodo === 'password' ? '<span class="chip">Último usado</span>' : '';
+    const marcaGoogle = ult && ult.metodo === 'google' ? `<span class="chip">${esc(t.ultimoUsado)}</span>` : '';
+    const marcaClave = ult && ult.metodo === 'password' ? `<span class="chip">${esc(t.ultimoUsado)}</span>` : '';
     const bienvenida = ult && !esRegistro
-      ? `<div class="bienvenida"><img alt="" src="${esc(fotoUsuario(ult))}"><div class="txt"><b>Hola de nuevo, ${esc(ult.nombre.split(' ')[0])}</b><small>${esc(ult.email)}</small></div><button type="button" class="enlace" data-a="olvidar">No soy yo</button></div>`
+      ? `<div class="bienvenida"><img alt="" src="${esc(fotoUsuario(ult))}"><div class="txt"><b>${esc(t.holaDeNuevo(ult.nombre.split(' ')[0]))}</b><small>${esc(ult.email)}</small></div><button type="button" class="enlace" data-a="olvidar">${esc(t.noSoyYo)}</button></div>`
       : '';
     const botonGoogle = this.clientId
-      ? `<div class="google" style="display:flex;justify-content:center;min-height:44px"><div id="gbtn"></div></div>${marcaGoogle ? `<p class="ayuda" style="text-align:center">${marcaGoogle} Usaste Google la última vez</p>` : ''}`
-      : `<button type="button" class="boton secundario google" data-a="google">${ICONO_GOOGLE}<span>${esRegistro ? 'Registrarse' : 'Continuar'} con Google</span>${marcaGoogle}</button>`;
+      ? `<div class="google" style="display:flex;justify-content:center;min-height:44px"><div id="gbtn"></div></div>${marcaGoogle ? `<p class="ayuda" style="text-align:center">${marcaGoogle} ${esc(t.usasteGoogle)}</p>` : ''}`
+      : `<button type="button" class="boton secundario google" data-a="google">${ICONO_GOOGLE}<span>${esc(t.conGoogle(esRegistro))}</span>${marcaGoogle}</button>`;
     const rapido = this.inicioRapido && !esRegistro
-      ? `<div class="rapido"><span class="icono" aria-hidden="true">⚡</span><b>Probar sin registrarte</b>
-          <small>Entra al momento con la cuenta de pruebas; se crea sola en este navegador.</small>
-          <button type="button" class="boton" data-a="rapido">Inicio rápido con la cuenta de pruebas</button>
+      ? `<div class="rapido"><span class="icono" aria-hidden="true">⚡</span><b>${esc(t.probar)}</b>
+          <small>${esc(t.probarSub)}</small>
+          <button type="button" class="boton" data-a="rapido">${esc(t.rapido)}</button>
           <span class="cuenta"><strong>${esc(CUENTA_PRUEBAS.nombre)}</strong> · ${esc(CUENTA_PRUEBAS.email)}</span></div>`
       : '';
     return `
       ${bienvenida}
       ${rapido}
       <div class="pestanas" role="tablist">
-        <button class="pestana" role="tab" type="button" data-vista="login" aria-selected="${!esRegistro}">Iniciar sesión</button>
-        <button class="pestana" role="tab" type="button" data-vista="registro" aria-selected="${esRegistro}">Registrarse</button>
+        <button class="pestana" role="tab" type="button" data-vista="login" aria-selected="${!esRegistro}">${esc(t.iniciar)}</button>
+        <button class="pestana" role="tab" type="button" data-vista="registro" aria-selected="${esRegistro}">${esc(t.registrarse)}</button>
       </div>
       ${botonGoogle}
       ${this.demoGoogle ? this._tplDemoGoogle() : ''}
-      ${!this.clientId ? '<p class="nota">Modo demo: sin <code>google-client-id</code>, Google se simula y no se contacta con Google.</p>' : ''}
-      <div class="separador">o con tu correo ${marcaClave}</div>
+      ${!this.clientId ? `<p class="nota">${t.notaDemo}</p>` : ''}
+      <div class="separador">${esc(t.oCorreo)} ${marcaClave}</div>
       <form data-form="${modo}" novalidate>
-        ${esRegistro ? '<label for="nombre">Nombre</label><input id="nombre" name="nombre" type="text" autocomplete="name" required>' : ''}
-        <label for="email">Correo electrónico</label>
+        ${esRegistro ? `<label for="nombre">${esc(t.nombre)}</label><input id="nombre" name="nombre" type="text" autocomplete="name" required>` : ''}
+        <label for="email">${esc(t.correo)}</label>
         <input id="email" name="email" type="email" autocomplete="email" value="${esc(!esRegistro && ult ? ult.email : '')}" required>
-        <div class="fila-etiqueta"><label for="clave">Contraseña</label></div>
+        <div class="fila-etiqueta"><label for="clave">${esc(t.clave)}</label></div>
         <div class="campo-clave">
           <input id="clave" name="clave" type="password" autocomplete="${esRegistro ? 'new-password' : 'current-password'}" required>
-          <button type="button" class="ojo" data-a="ver" aria-label="Mostrar u ocultar la contraseña" aria-pressed="false">Mostrar</button>
+          <button type="button" class="ojo" data-a="ver" aria-label="${esc(t.verClave)}" aria-pressed="false">${esc(t.mostrar)}</button>
         </div>
-        ${esRegistro ? '<div class="medidor" data-p="0" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div class="etiqueta-fuerza"><span data-fuerza>Muy débil</span><span data-consejo></span></div>' : ''}
-        <label class="recordar"><input type="checkbox" name="recordar" checked> Mantener la sesión 7 días en este dispositivo</label>
-        <button class="boton primario" type="submit">${esRegistro ? 'Crear cuenta' : 'Entrar'}</button>
+        ${esRegistro ? `<div class="medidor" data-p="0" aria-hidden="true"><i></i><i></i><i></i><i></i></div><div class="etiqueta-fuerza"><span data-fuerza>${esc(t.muyDebil)}</span><span data-consejo></span></div>` : ''}
+        <label class="recordar"><input type="checkbox" name="recordar" checked> ${esc(t.recordar)}</label>
+        <button class="boton primario" type="submit">${esc(esRegistro ? t.crear : t.entrar)}</button>
         <div class="mensaje" role="alert" data-msg></div>
       </form>`;
   }
 
   _tplDemoGoogle() {
+    const t = this.t;
     return `<form class="demo" data-form="demo-google" novalidate>
-      <b>Simulación de Google (demo)</b>
-      <label for="gnombre">Nombre</label><input id="gnombre" name="nombre" type="text" value="Alumno Demo">
-      <label for="gemail">Correo de Google</label><input id="gemail" name="email" type="email" value="alumno.demo@gmail.com">
-      <div class="dos"><button type="button" class="boton secundario" data-a="cancelar-demo">Cancelar</button><button type="submit" class="boton primario">Continuar</button></div>
+      <b>${esc(t.simGoogle)}</b>
+      <label for="gnombre">${esc(t.nombre)}</label><input id="gnombre" name="nombre" type="text" value="Alumno Demo">
+      <label for="gemail">${esc(t.correoGoogle)}</label><input id="gemail" name="email" type="email" value="alumno.demo@gmail.com">
+      <div class="dos"><button type="button" class="boton secundario" data-a="cancelar-demo">${esc(t.cancelar)}</button><button type="submit" class="boton primario">${esc(t.continuar)}</button></div>
       <div class="mensaje error" data-msg></div></form>`;
   }
 
   _tplPerfil() {
+    const t = this.t;
     const u = this.usuario;
-    const pest = ['perfil', 'seguridad', 'actividad'];
-    const nombres = { perfil: 'Perfil', seguridad: 'Seguridad', actividad: 'Actividad' };
+    const pest = ['perfil', 'preferencias', 'seguridad', 'actividad'];
     let panel = '';
     if (this.pestana === 'perfil') panel = this._tplPanelPerfil(u);
+    else if (this.pestana === 'preferencias') panel = this._tplPanelPreferencias();
     else if (this.pestana === 'seguridad') panel = this._tplPanelSeguridad(u);
     else panel = this._tplPanelActividad(u);
+    const lista = this._lista && this._lista.usuarioId === u.id ? this._lista : null;
+    const pedidos = lista ? `<span class="chip pedidos" data-pedidos title="${lista.ultimoPedidoId ? esc(t.ultimoPedido(lista.ultimoPedidoId)) : ''}">${esc(t.nPedidos(lista.totalPedidos))}</span>` : '';
     return `
       <div class="perfil-cab">
         <div class="avatar-grande">
-          <img alt="Foto de perfil de ${esc(u.nombre)}" src="${esc(fotoUsuario(u))}">
-          <button type="button" class="camara" data-a="foto" aria-label="Cambiar foto de perfil">${ICONO_CAMARA}</button>
+          <img alt="${esc(t.fotoDe(u.nombre))}" src="${esc(fotoUsuario(u))}">
+          <button type="button" class="camara" data-a="foto" aria-label="${esc(t.cambiarFoto)}">${ICONO_CAMARA}</button>
           <input type="file" accept="image/*" hidden data-archivo>
         </div>
-        <div><h3>${esc(u.nombre)}</h3><p>${esc(u.email)}</p>
-          <div class="metodos">${u.metodos.map((m) => `<span class="chip">${esc(NOMBRE_METODO[m] || m)}${m === u.metodoSesion ? ' · esta sesión' : ''}</span>`).join('')}</div></div>
+        <div><h3>${esc(u.nombre)} ${pedidos}</h3><p>${esc(u.email)}</p>
+          <div class="metodos">${u.metodos.map((m) => `<span class="chip">${esc(t.metodo[m] || m)}${m === u.metodoSesion ? ` · ${esc(t.estaSesion)}` : ''}</span>`).join('')}</div></div>
       </div>
-      <div class="pestanas tres" role="tablist">
-        ${pest.map((p) => `<button class="pestana" role="tab" type="button" data-pest="${p}" aria-selected="${this.pestana === p}">${nombres[p]}</button>`).join('')}
+      <div class="pestanas cuatro" role="tablist">
+        ${pest.map((p) => `<button class="pestana" role="tab" type="button" data-pest="${p}" aria-selected="${this.pestana === p}">${esc(t.pest[p])}</button>`).join('')}
       </div>
       ${panel}
       <div class="mensaje" role="alert" data-msg></div>
-      <div class="zona"><button type="button" class="boton secundario" data-a="salir">Cerrar sesión</button></div>`;
+      <div class="zona"><button type="button" class="boton secundario" data-a="salir">${esc(t.cerrarSesion)}</button></div>`;
   }
 
   _tplPanelPerfil(u) {
+    const t = this.t;
     return `<form data-form="perfil" novalidate>
-      <label for="pn">Nombre visible</label>
+      <label for="pn">${esc(t.nombreVisible)}</label>
       <input id="pn" name="nombre" type="text" autocomplete="name" value="${esc(u.nombre)}">
-      <p class="ayuda">Este nombre se comparte con el resto de piezas de la tienda junto a tu correo. La foto no se comparte.</p>
-      <div class="dos"><button type="submit" class="boton primario" style="margin-top:0">Guardar</button>
-      <button type="button" class="boton secundario" data-a="quitar-foto" ${u.foto ? '' : 'disabled'}>Quitar foto</button></div>
-      <p class="ayuda">Cuenta creada el ${esc(fechaCorta(u.creado))}</p></form>`;
+      <p class="ayuda">${esc(t.nombreAyuda)}</p>
+      <div class="dos"><button type="submit" class="boton primario" style="margin-top:0">${esc(t.guardar)}</button>
+      <button type="button" class="boton secundario" data-a="quitar-foto" ${u.foto ? '' : 'disabled'}>${esc(t.quitarFoto)}</button></div>
+      ${this._tplVisto(false)}
+      <p class="ayuda">${esc(t.creada(fechaCorta(u.creado, this.prefs.idioma)))}</p></form>`;
+  }
+
+  _tplPanelPreferencias() {
+    const t = this.t;
+    return `<div class="prefs" data-prefs>
+      <fieldset><legend>${esc(t.idioma)}</legend>
+        <div class="opciones">${IDIOMAS.map((i) => `<label class="opcion"><input type="radio" name="idioma" value="${i.codigo}" ${this.prefs.idioma === i.codigo ? 'checked' : ''}><span>${esc(i.nombre)}</span></label>`).join('')}</div>
+      </fieldset>
+      <fieldset><legend>${esc(t.densidad)}</legend>
+        <div class="opciones">${['comoda', 'compacta'].map((d) => `<label class="opcion"><input type="radio" name="densidad" value="${d}" ${this.prefs.densidad === d ? 'checked' : ''}><span>${esc(t[d])}</span></label>`).join('')}</div>
+      </fieldset>
+      <p class="ayuda">${esc(t.prefAyuda)}</p></div>`;
   }
 
   _tplPanelSeguridad(u) {
+    const t = this.t;
     const cambio = `<form data-form="clave" novalidate>
-      ${u.tienePassword ? '<label for="ca">Contraseña actual</label><input id="ca" name="actual" type="password" autocomplete="current-password">' : '<p class="ayuda">Tu cuenta entra con Google. Puedes añadir una contraseña para entrar también con tu correo.</p>'}
-      <label for="cn">${u.tienePassword ? 'Contraseña nueva' : 'Crear contraseña'}</label>
+      ${u.tienePassword ? `<label for="ca">${esc(t.claveActual)}</label><input id="ca" name="actual" type="password" autocomplete="current-password">` : `<p class="ayuda">${esc(t.soloGoogle)}</p>`}
+      <label for="cn">${esc(u.tienePassword ? t.claveNueva : t.crearClave)}</label>
       <input id="cn" name="nueva" type="password" autocomplete="new-password">
       <div class="medidor" data-p="0" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      <div class="etiqueta-fuerza"><span data-fuerza>Muy débil</span><span data-consejo></span></div>
-      <button type="submit" class="boton primario">${u.tienePassword ? 'Cambiar contraseña' : 'Añadir contraseña'}</button></form>`;
+      <div class="etiqueta-fuerza"><span data-fuerza>${esc(t.muyDebil)}</span><span data-consejo></span></div>
+      <button type="submit" class="boton primario">${esc(u.tienePassword ? t.cambiarClave : t.anadirClave)}</button></form>`;
     const borrar = this.confirmarBorrado
-      ? `<div class="mensaje error" style="display:block"><b>¿Eliminar tu cuenta?</b> Se borrarán tus datos de este navegador y no se puede deshacer.
-          <div class="dos"><button type="button" class="boton secundario" data-a="no-borrar">Cancelar</button><button type="button" class="boton peligro" data-a="si-borrar">Sí, eliminar</button></div></div>`
-      : '<button type="button" class="boton peligro" data-a="borrar">Eliminar mi cuenta</button>';
-    return `${cambio}<div class="zona"><h4>Zona de peligro</h4>${borrar}</div>`;
+      ? `<div class="mensaje error" style="display:block"><b>${esc(t.eliminarQ)}</b> ${esc(t.eliminarTxt)}
+          <div class="dos"><button type="button" class="boton secundario" data-a="no-borrar">${esc(t.cancelar)}</button><button type="button" class="boton peligro" data-a="si-borrar">${esc(t.siEliminar)}</button></div></div>`
+      : `<button type="button" class="boton peligro" data-a="borrar">${esc(t.eliminar)}</button>`;
+    return `${cambio}<div class="zona"><h4>${esc(t.peligro)}</h4>${borrar}</div>`;
   }
 
   _tplPanelActividad(u) {
+    const t = this.t;
     const filas = store.actividad(u.id);
-    if (!filas.length) return '<p class="ayuda">Aún no hay actividad.</p>';
+    if (!filas.length) return `<p class="ayuda">${esc(t.sinActividad)}</p>`;
     return `<ul class="lista">${filas.map((f) => {
       const clase = f.evento.startsWith('cierre') ? 'salida' : f.evento.startsWith('cambio') ? 'cambio' : '';
-      return `<li><span class="punto ${clase}"></span><div><b>${esc(f.evento[0].toUpperCase() + f.evento.slice(1))}</b><small>${esc(NOMBRE_METODO[f.metodo] || f.metodo)} · ${esc(f.dispositivo)} · ${esc(fechaCorta(f.t))}</small></div></li>`;
+      return `<li><span class="punto ${clase}"></span><div><b>${esc(f.evento[0].toUpperCase() + f.evento.slice(1))}</b><small>${esc(t.metodo[f.metodo] || f.metodo)} · ${esc(f.dispositivo)} · ${esc(fechaCorta(f.t, this.prefs.idioma))}</small></div></li>`;
     }).join('')}</ul>`;
   }
 
@@ -274,13 +468,16 @@ export class UcjcIdentidad extends HTMLElement {
     const sr = this.shadowRoot;
     sr.querySelectorAll('[data-vista]').forEach((b) => b.addEventListener('click', () => { this.vista = b.dataset.vista; this.demoGoogle = false; this.render(); }));
     sr.querySelectorAll('[data-pest]').forEach((b) => b.addEventListener('click', () => { this.pestana = b.dataset.pest; this.confirmarBorrado = false; this.render(); }));
+    sr.querySelectorAll('[data-idioma]').forEach((b) => b.addEventListener('click', () => this.cambiarPreferencias({ idioma: b.dataset.idioma })));
+    sr.querySelectorAll('[data-densidad]').forEach((b) => b.addEventListener('click', () => this.cambiarPreferencias({ densidad: b.dataset.densidad })));
+    sr.querySelectorAll('[data-prefs] input[type=radio]').forEach((r) => r.addEventListener('change', () => this.cambiarPreferencias({ [r.name]: r.value })));
 
     const acciones = {
       ver: (b) => {
         const campo = this.$('#clave');
         const oculto = campo.type === 'password';
         campo.type = oculto ? 'text' : 'password';
-        b.textContent = oculto ? 'Ocultar' : 'Mostrar';
+        b.textContent = oculto ? this.t.ocultar : this.t.mostrar;
         b.setAttribute('aria-pressed', String(oculto));
       },
       rapido: async (b) => {
@@ -302,7 +499,7 @@ export class UcjcIdentidad extends HTMLElement {
         this.render();
         this._mensaje('Foto eliminada.', 'ok');
       },
-      salir: () => { store.cerrar(); this.usuario = null; this.vista = 'login'; this.render(); this._emitir(); },
+      salir: () => { store.cerrar(); this.usuario = null; this._lista = null; this.vista = 'login'; this.render(); this._emitir(); },
       borrar: () => { this.confirmarBorrado = true; this.render(); },
       'no-borrar': () => { this.confirmarBorrado = false; this.render(); },
       'si-borrar': () => { store.eliminarCuenta(this.usuario.id); this.usuario = null; this.vista = 'login'; this.confirmarBorrado = false; this.render(); this._emitir(); },
@@ -327,7 +524,7 @@ export class UcjcIdentidad extends HTMLElement {
     const m = form.querySelector('.medidor');
     if (!m) return;
     m.dataset.p = String(campo.value ? Math.max(1, f.puntos) : 0);
-    form.querySelector('[data-fuerza]').textContent = campo.value ? f.etiqueta : 'Muy débil';
+    form.querySelector('[data-fuerza]').textContent = campo.value ? f.etiqueta : this.t.muyDebil;
     form.querySelector('[data-consejo]').textContent = campo.value && f.consejos[0] ? f.consejos[0] : '';
   }
 
@@ -361,7 +558,7 @@ export class UcjcIdentidad extends HTMLElement {
         },
       });
       const destino = this.$('#gbtn');
-      if (destino) gid.renderButton(destino, { theme: 'outline', size: 'large', text: this.vista === 'registro' ? 'signup_with' : 'continue_with', width: 300, locale: 'es' });
+      if (destino) gid.renderButton(destino, { theme: 'outline', size: 'large', text: this.vista === 'registro' ? 'signup_with' : 'continue_with', width: 300, locale: this.prefs.idioma });
     } catch (e) {
       this._mensaje(e.message, 'aviso');
     }

@@ -2,7 +2,42 @@
 
 Propuesta de pieza **Identidad** para la tienda de micro-frontends: acceso con Google o con correo, foto de perfil, aviso de **último método usado**, seguridad y registro de actividad.
 
-**Responsable:** Juan Pedro Faba Prados · **Custom element:** `<ucjc-identidad>` · **Versión:** 0.3.1
+**Responsable:** Juan Pedro Faba Prados · **Custom element:** `<ucjc-identidad>` · **Versión:** 0.5.0
+
+## Versión actual: v0.5.0
+
+`remote.js`: https://juampee.github.io/ucjc-identidad-plus/v0.5.0/remote.js
+
+Shell `v0.3.16` · contratos `v0.2.16` · 26 tests (`npm test`).
+
+### Qué manda
+
+| Evento | Cuándo |
+| --- | --- |
+| `ucjc:identidad:sesion-cambiada@1` `{ autenticado, usuario: { id, email, nombre } \| null, momento }` | Al cargar, al entrar, al salir, al cambiar el nombre y al borrar la cuenta. |
+| `ucjc:identidad:preferencias-cambiadas@1` `{ idioma, densidad, momento }` | Al cargar la pieza con las preferencias guardadas y al cambiar el idioma (`es` / `en`) o la densidad (`comoda` / `compacta`), en la pestaña **Preferencias** del perfil o en los botones de la cabecera (también sin sesión). |
+
+Las dos se vuelven a mandar cuando se monta una pieza que carga después (Descubrimiento, Compra o Datos), para que nadie se pierda el estado inicial.
+
+### Qué escucha y qué se ve
+
+| Evento | Reacción visible |
+| --- | --- |
+| `ucjc:descubrimiento:seleccion-cambiada@1` | Lo guarda como **«Último visto»** (nombre y precio) en el perfil y en el panel lateral. Cerrar la ficha (`null`) no lo borra. |
+| `ucjc:compra:checkout-iniciado@1` | Sin sesión, **abre el inicio de sesión en ese momento**, pone el foco en el correo y explica «Vas a pagar 2 productos (39,98 €). Inicia sesión para continuar». Con sesión, «Pago en curso». |
+| `ucjc:datos:lista-pedidos-cambiada@1` | **«3 pedidos»** junto al nombre del usuario (el último pedido en el `title`). Desaparece con la lista vacía o si es de otro usuario. |
+| `ucjc:compra:carrito-cambiado@1` | Sin sesión y con productos: «Tienes 2 productos en el carrito: inicia sesión para comprar». Con sesión: «2 productos en tu carrito». |
+
+La propia pieza también se traduce (español e inglés) y se compacta con sus preferencias. Todo se emite con `ucjcCampus.emitir` y se escucha con `ucjcCampus.escuchar` (se ve en la consola como `[evento ucjc]`); `disconnectedCallback` quita todos los oyentes.
+
+### Tests
+
+`test/contratos.test.js` (13): campos exactos de las preferencias, preferencias por defecto, cambio de idioma desde el perfil (y la pieza traducida), densidad desde la cabecera, reenvío a piezas que llegan tarde, último visto, checkout sin y con sesión, lista de pedidos propia y ajena, carrito, campus sin colores a mano y desmontaje. Más `test/element.test.js` (6) y `test/store.test.js` (7).
+
+### Lo que no ha dado tiempo
+
+- Los mensajes de error del formulario (contraseña incorrecta, correo ya registrado…) siguen solo en español.
+- Idiomas: español e inglés.
 
 ## Qué incluye
 
@@ -32,7 +67,7 @@ Sin sesión: `{ "autenticado": false, "usuario": null, "momento": "…" }`. Se e
 <script type="module" src="https://<usuario>.github.io/<repo>/vX.Y.Z/remote.js"></script>
 ```
 
-El módulo exporta `{ nombre: 'identidad', version: '0.3.1' }`.
+El módulo exporta `{ nombre: 'identidad', version: '0.5.0' }`.
 
 ### v0.4.0: diseño nuevo con los tokens del campus
 
