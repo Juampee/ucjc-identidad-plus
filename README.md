@@ -4,11 +4,33 @@ Propuesta de pieza **Identidad** para la tienda de micro-frontends: acceso con G
 
 **Responsable:** Juan Pedro Faba Prados · **Custom element:** `<ucjc-identidad>` · **Versión:** 0.5.0
 
-## Versión actual: v0.5.0
+## Versión actual: v0.6.0
 
-`remote.js`: https://juampee.github.io/ucjc-identidad-plus/v0.5.0/remote.js
+`remote.js`: https://juampee.github.io/ucjc-identidad-plus/v0.6.0/remote.js
 
-Shell `v0.3.16` · contratos `v0.2.16` · 26 tests (`npm test`).
+Shell `v0.3.20` · contratos `v0.2.17` · 35 tests (`npm test`).
+
+### Nuevo en v0.6.0 (contratos `@2` del 14/12)
+
+| Evento | Qué hace Identidad |
+| --- | --- |
+| Escucha `ucjc:datos:lista-pedidos-cambiada@2` | Contador «3 pedidos» junto al nombre. Con causa `pedido`: «Pedido PED-… guardado en tu cuenta». Con `logout`: quita el contador. Ignora un eco viejo (`revision` menor o igual que la última de ese usuario, regla 5). En cuanto llega un `@2`, el `@1` ya no manda. |
+| Escucha `ucjc:compra:carrito-cambiado@2` | Aviso con unidades **e importe en la moneda del carrito**: «Tienes 3 productos (65,97 US$) en el carrito: inicia sesión para comprar». El `@1` ya no manda tras un `@2`; moneda fuera del contrato se ignora. |
+
+
+### Secuencia de integración del 16/12 (probada en el shell real)
+
+Query: `?identidad=b&descubrimiento=c&compra=c&datos=b` (también probada con `compra=b`).
+
+| Paso | Resultado |
+| --- | --- |
+| 1 Login demo | `sesion-cambiada@1` · Datos: `lista@2` causa `login` |
+| 2–3 EUR → USD → EUR + misma camiseta | `anadir-al-carrito@1` + `@2` (19,99 EUR · 21,99 USD · 19,99 EUR) · Compra: **1 línea · cantidad 3** · Descubrimiento: «En el carrito (3)» |
+| 4 Confirmar | `pedido-confirmado@2` con una moneda · `carrito-cambiado@2` vacío |
+| 5 Mis pedidos | `lista@2` causa `pedido`, revision 2 · el pedido se ve |
+| 6 Logout | `lista@2` usuario `null`, causa `logout` · Datos sin ningún pedido en pantalla |
+| 7 Login otra vez | `lista@2` causa `login`, revision 3 · vuelve el pedido (IndexedDB) |
+| 8 Preferencias | inglés: Identidad, Descubrimiento, Compra C y Datos cambian de idioma |
 
 ### Qué manda
 

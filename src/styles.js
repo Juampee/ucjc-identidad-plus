@@ -164,6 +164,7 @@ input[aria-invalid="true"] { border-color:${T.warn}; box-shadow:0 0 0 4px ${a(T.
   background:${m(T.bright, 8, T.panel)}; color:${T.brand}; border:1px solid ${a(T.bright, 28)}; animation:entra .4s ${T.ease} both; }
 .aviso-ucjc svg { flex:none; }
 .aviso-ucjc.fuerte { background:${m(T.warn, 9, T.panel)}; color:${m(T.warn, 85, T.ink)}; border-color:${a(T.warn, 30)}; font-weight:600; }
+.aviso-ucjc.ok { background:${m(T.leaf, 10, T.panel)}; color:${m(T.leaf, 80, T.ink)}; border-color:${a(T.leaf, 32)}; font-weight:600; }
 .aviso-ucjc.pago .pulso { flex:none; width:10px; height:10px; border-radius:50%; background:currentColor; animation:pulso 1.4s infinite; }
 @keyframes pulso { 0% { box-shadow:0 0 0 0 ${a(T.warn, 45)}; } 70% { box-shadow:0 0 0 9px ${a(T.warn, 0)}; } 100% { box-shadow:0 0 0 0 ${a(T.warn, 0)}; } }
 .visto { display:grid; grid-template-columns:auto 1fr; gap:0 ${s(.6)}; align-items:baseline; margin-top:${s(1)}; padding:${s(.7)} ${s(.9)}; border-radius:${T.radius}; border:1px dashed ${T.edge}; background:${T.fog}; font-size:.84rem; }
