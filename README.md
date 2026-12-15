@@ -6,6 +6,8 @@ Propuesta de pieza **Identidad** para la tienda de micro-frontends: acceso con G
 
 ## Versión actual: v0.6.0
 
+Evidencia de la secuencia del 16/12 (8 pasos, capturas, consola y deuda): [docs/EVIDENCIA-16-12.md](docs/EVIDENCIA-16-12.md).
+
 `remote.js`: https://juampee.github.io/ucjc-identidad-plus/v0.6.0/remote.js
 
 Shell `v0.3.20` · contratos `v0.2.17` · 35 tests (`npm test`).
